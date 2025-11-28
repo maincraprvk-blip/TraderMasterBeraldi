@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TradingView Clone - Mini</title>
+
+  <!-- Lightweight Charts -->
+  <script src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
+
+  <style>
+    :root{
+      --bg:#0d1117;
+      --panel:#161b22;
+      --muted:#2a2e39;
+      --accent:#00ff99;
+      --text:#d1d4dc;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:Inter,Arial,Helvetica,sans-serif}
+    #topbar{
+      height:64px;
+      background:var(--panel);
+      display:flex;
+      align-items:center;
+      gap:10px;
+      padding:8px 12px;
+      border-bottom:1px solid #23272b;
+      flex-wrap:wrap;
+    }
+    select,button,input[type=checkbox],label{
+      background:#0f1418;color:var(--text);border:1px solid var(--muted);padding:8px;border-radius:6px;font-size:14px;
+    }
+    #topbar .group{display:flex;align-items:center;gap:8px}
+    #container{position:relative;height:calc(100vh - 64px);display:flex;flex-direction:column}
+    #chartDiv{position:relative;flex:1}
+    /* canvas overlays */
+    #drawCanvas,#shapesCanvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+    /* tool panel */
+    .tool-btn{cursor:pointer}
+    .active{outline:2px solid #4b8cff}
+    #indicatorPanel{display:flex;gap:8px;flex-wrap:wrap}
+    .small{padding:6px 8px;font-size:13px}
+    /* footer controls */
+    #footer{padding:8px 12px;background:transparent;color:var(--text);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .note{opacity:0.7;font-size:13px}
+  </style>
+</head>
+<body>
+
+  <div id="topbar">
+    <div class="group">
+      <label>Activo</label>
+      <select id="assetSelect">
+        <option value="BTC">Bitcoin (BTC)</option>
+        <option value="ETH">Ethereum (ETH)</option>
+        <option value="SPX">S&P500 (demo)</option>
+        <option value="GOLD">Oro XAU/USD (demo)</option>
+        <option value="NVDA">Nvidia (demo)</option>
+        <option value="GOOG">Google (demo)</option>
+        <option value="GDX">GDX (mineras) (demo)</option>
+        <option value="NZDUSD">NZD/USD (demo)</option>
+      </select>
+    </div>
+
+    <div class="group">
+      <label>Temporalidad</label>
+      <select id="tfSelect">
+        <option value="1H">1H</option>
+        <option value="4H">4H</option>
+        <option value="1D" selected>1D</option>
+        <option value="1W">1W</option>
+        <option value="1M">1M</option>
+        <option value="3M">3M</option>
+        <option value="6M">6M</option>
+        <option value="1Y">1Y</option>
+      </select>
+    </div>
+
+    <div class="group">
+      <label>Indicadores</label>
+      <div id="indicatorPanel">
+        <label><input type="checkbox" id="chkEMA21"> EMA21</label>
+        <label><input type="checkbox" id="chkEMA50"> EMA50</label>
+        <label><input type="checkbox" id="chkEMA200"> EMA200</label>
+        <label><input type="checkbox" id="chkSMA50"> SMA50</label>
+        <label><input type="checkbox" id="chkBB"> Bollinger</label>
+        <label><input type="checkbox" id="chkRSI"> RSI</label>
+        <label><input type="checkbox" id="chkMACD"> MACD</label>
+        <label><input type="checkbox" id="chkVWAP"> VWAP</label>
+      </div>
+    </div>
+
+    <div class="group">
+      <label>Herramientas</label>
+      <button id="toolPointer" class="tool-btn small">Pointer</button>
+      <button id="toolBrush" class="tool-btn small">Pincel</button>
+      <button id="toolLine" class="tool-btn small">Línea</button>
+      <button id="toolTrend" class="tool-btn small">Trendline</button>
+      <button id="clearAll" class="tool-btn small">Borrar Dibujo</button>
+      <button id="exportImg" class="tool-btn small">Descargar PNG</button>
+    </div>
+  </div>
+
+  <div id="container">
+    <div id="chartDiv"></div>
+    <canvas id="drawCanvas"></canvas><!-- freehand drawing -->
+    <canvas id="shapesCanvas"></canvas><!-- lines / trendlines -->
+    <div id="footer">
+      <div class="note">⚠️ Datos: BTC/ETH reales desde CoinGecko (ohlc). Otros activos son demo — puedes conectar APIs si querés.</div>
+    </div>
+  </div>
+
+<script>
+/* ------------------------------
+  CONFIG / UTIL
+   - Single-file "TradingView clone"
+   - Lightweight Charts for rendering
+-------------------------------*/
+const chartDiv = document.getElementById('chartDiv');
+const chart = LightweightCharts.createChart(chartDiv, {
+  width: chartDiv.clientWidth,
+  height: chartDiv.clientHeight,
+  layout: { background: { color: '#0d1117' }, textColor: '#d1d4dc' },
+  grid: { vertLines: { color: '#1f2428' }, horzLines: { color: '#1f2428' } },
+  rightPriceScale: { borderColor: '#22272b' },
+  timeScale: { borderColor: '#22272b', timeVisible: true, secondsVisible: false },
+  localization: { locale: 'en-US' },
+});
+window.addEventListener('resize', () => {
+  chart.applyOptions({ width: chartDiv.clientWidth, height: chartDiv.clientHeight });
+  fitCanvasSize();
+});
+
+const candleSeries = chart.addCandlestickSeries({
+  upColor: '#00ff99', downColor: '#ff4d4d', borderVisible: false, wickUpColor: '#00ff99', wickDownColor: '#ff4d4d'
+});
+
+/* Indicator series (line series) */
+const series = {
+  EMA21: chart.addLineSeries({ color: '#ffcc00', lineWidth: 2, priceLineVisible: false }),
+  EMA50: chart.addLineSeries({ color: '#ff6600', lineWidth: 2, priceLineVisible: false }),
+  EMA200: chart.addLineSeries({ color: '#ff0000', lineWidth: 2, priceLineVisible: false }),
+  SMA50: chart.addLineSeries({ color: '#0099ff', lineWidth: 2, priceLineVisible: false }),
+  BB_up: chart.addLineSeries({ color: '#aa00ff', lineWidth: 1, priceLineVisible: false }),
+  BB_mid: chart.addLineSeries({ color: '#aa00ff', lineWidth: 1, priceLineVisible: false }),
+  BB_low: chart.addLineSeries({ color: '#aa00ff', lineWidth: 1, priceLineVisible: false }),
+  VWAP: chart.addLineSeries({ color: '#ffff66', lineWidth: 2, priceLineVisible: false }),
+  // RSI & MACD will be drawn in separate panes (quick simple implementation below)
+};
+
+/* We'll put RSI and MACD as separate charts (subcharts) using extra panes. */
+/* lightweight-charts doesn't implement multiple panes by default in this minimal setup,
+   so we'll approximate RSI & MACD by creating additional series mapped to scaled values
+   (simpler approach to keep single-file). For production, use multiple panes. */
+
+/* ------------------------------
+  DOM Controls
+-------------------------------*/
+const assetSelect = document.getElementById('assetSelect');
+const tfSelect = document.getElementById('tfSelect');
+
+const chkEMA21 = document.getElementById('chkEMA21');
+const chkEMA50 = document.getElementById('chkEMA50');
+const chkEMA200 = document.getElementById('chkEMA200');
+const chkSMA50 = document.getElementById('chkSMA50');
+const chkBB = document.getElementById('chkBB');
+const chkRSI = document.getElementById('chkRSI');
+const chkMACD = document.getElementById('chkMACD');
+const chkVWAP = document.getElementById('chkVWAP');
+
+const btnPointer = document.getElementById('toolPointer');
+const btnBrush = document.getElementById('toolBrush');
+const btnLine = document.getElementById('toolLine');
+const btnTrend = document.getElementById('toolTrend');
+const btnClear = document.getElementById('clearAll');
+const btnExport = document.getElementById('exportImg');
+
+/* ------------------------------
+  Timeframe mapping
+-------------------------------*/
+function tfToDays(tf) {
+  // CoinGecko accepts days param: use approximation
+  switch(tf){
+    case '1H': return 1;    // coingecko gives only daily OHLC by days param; 1h not available — fallback
+    case '4H': return 7;    // fallback
+    case '1D': return 30;
+    case '1W': return 90;
+    case '1M': return 365;
+    case '3M': return 365;
+    case '6M': return 365;
+    case '1Y': return 365;
+    default: return 365;
+  }
+}
+
+/* ------------------------------
+  Indicator calculations
+-------------------------------*/
+function calcEMA(arr, period){
+  const out=[];
+  const k = 2/(period+1);
+  for(let i=0;i<arr.length;i++){
+    if(i===0) out.push(arr[i].close);
+    else out.push(arr[i].close * k + out[i-1] * (1-k));
+  }
+  return out;
+}
+
+function calcSMA(arr, period){
+  const out=[];
+  let sum=0;
+  for(let i=0;i<arr.length;i++){
+    sum += arr[i].close;
+    if(i>=period) sum -= arr[i-period].close;
+    if(i >= period-1) out.push(sum/period);
+    else out.push(null);
+  }
+  return out;
+}
+
+function calcBollinger(arr, period=20){
+  const middle = calcSMA(arr, period);
+  const up = [], low = [];
+  for(let i=0;i<arr.length;i++){
+    if(i < period-1){ up.push(null); low.push(null); continue; }
+    let sumsq = 0;
+    for(let j=i-period+1;j<=i;j++){
+      sumsq += Math.pow(arr[j].close - middle[i], 2);
+    }
+    const std = Math.sqrt(sumsq/period);
+    up.push(middle[i] + 2*std);
+    low.push(middle[i] - 2*std);
+  }
+  return {up, middle, low};
+}
+
+function calcVWAP(arr){
+  const out=[];
+  let pv=0, vol=0;
+  // If no volume available, we use constant 1 to make it like cumulative typical price
+  for(let i=0;i<arr.length;i++){
+    const v = arr[i].volume || 1;
+    const typical = (arr[i].high + arr[i].low + arr[i].close) / 3;
+    pv += typical * v;
+    vol += v;
+    out.push(pv / vol);
+  }
+  return out;
+}
+
+function calcRSI(arr, period=14){
+  const out=[];
+  let gain=0, loss=0;
+  for(let i=0;i<arr.length;i++){
+    if(i===0){ out.push(null); continue; }
+    const change = arr[i].close - arr[i-1].close;
+    const g = Math.max(change,0);
+    const l = Math.max(-change,0);
+    if(i <= period){
+      gain += g; loss += l;
+      if(i===period){
+        const avgG = gain / period;
+        const avgL = loss / period;
+        const rs = avgG / (avgL || 1e-6);
+        out.push(100 - (100 / (1 + rs)));
+      } else out.push(null);
+    } else {
+      // Wilder smoothing
+      gain = (gain*(period-1) + g) / period;
+      loss = (loss*(period-1) + l) / period;
+      const rs = gain / (loss || 1e-6);
+      out.push(100 - (100 / (1 + rs)));
+    }
+  }
+  return out;
+}
+
+function calcMACD(arr, fast=12, slow=26, signal=9){
+  const emaFast = calcEMA(arr, fast);
+  const emaSlow = calcEMA(arr, slow);
+  const macd = [];
+  for(let i=0;i<arr.length;i++){
+    macd.push(emaFast[i] - emaSlow[i]);
+  }
+  // signal line as EMA of macd
+  const signalLine = [];
+  const k = 2/(signal+1);
+  for(let i=0;i<macd.length;i++){
+    if(i===0) signalLine.push(macd[i]);
+    else signalLine.push(macd[i]*k + signalLine[i-1]*(1-k));
+  }
+  const hist = macd.map((m,i)=>m - signalLine[i]);
+  return {macd, signal: signalLine, hist};
+}
+
+/* ------------------------------
+  Data fetching: CoinGecko for crypto OHLC
+  For other assets we use demo synthetic data.
+-------------------------------*/
+async function fetchOHLC_CoinGecko(id, vs='usd', days=365){
+  // returns array: [timestamp, open, high, low, close]
+  const url = `https://api.coingecko.com/api/v3/coins/${id}/ohlc?vs_currency=${vs}&days=${days}`;
+  const r = await fetch(url);
+  if(!r.ok) return null;
+  return await r.json();
+}
+
+async function getMarketData(asset, tf){
+  // tf param used to choose days — limited by coinGecko
+  const days = tfToDays(tf);
+  if(asset === 'BTC'){
+    const raw = await fetchOHLC_CoinGecko('bitcoin','usd', days);
+    if(!raw) return demoData();
+    return raw.map(d => ({ time: Math.floor(d[0]/1000), open: d[1], high: d[2], low: d[3], close: d[4], volume: 1 }));
+  }
+  if(asset === 'ETH'){
+    const raw = await fetchOHLC_CoinGecko('ethereum','usd', days);
+    if(!raw) return demoData();
+    return raw.map(d => ({ time: Math.floor(d[0]/1000), open: d[1], high: d[2], low: d[3], close: d[4], volume: 1 }));
+  }
+  // Demo for non-crypto
+  return demoData();
+}
+
+function demoData(){
+  const baseTs = Math.floor(Date.now()/1000) - (60*60*24*120); // 120 days back
+  const arr=[];
+  for(let i=0;i<120;i++){
+    const t = baseTs + i*24*60*60;
+    const open = 100 + Math.sin(i/10)*8 + Math.random()*4;
+    const close = open + (Math.random()-0.5)*6;
+    const high = Math.max(open, close) + Math.random()*3;
+    const low = Math.min(open, close) - Math.random()*3;
+    arr.push({ time: t, open: +open.toFixed(2), high: +high.toFixed(2), low: +low.toFixed(2), close: +close.toFixed(2), volume: Math.round(1000+Math.random()*500) });
+  }
+  return arr;
+}
+
+/* ------------------------------
+  Rendering & indicator toggles
+-------------------------------*/
+let marketData = [];
+
+async function reloadMarket(){
+  const asset = assetSelect.value;
+  const tf = tfSelect.value;
+  // show loading (simple)
+  candleSeries.setData([{ time: Math.floor(Date.now()/1000), open:0, high:0, low:0, close:0 }]);
+  const data = await getMarketData(asset, tf);
+  marketData = data;
+  candleSeries.setData(data);
+  applyIndicators();
+}
+
+function mapValuesToSeries(values){
+  // values: array of numbers or null; map to {time, value}
+  return values.map((v,i) => ({ time: marketData[i].time, value: (v===null||v===undefined)?NaN:v }));
+}
+
+function applyIndicators(){
+  if(!marketData.length) return;
+  // EMA21
+  if(chkEMA21.checked){
+    const vals = calcEMA(marketData,21);
+    series.EMA21.setData(mapValuesToSeries(vals));
+    series.EMA21.applyOptions({ visible: true });
+  } else {
+    series.EMA21.setData([]);
+    series.EMA21.applyOptions({ visible: false });
+  }
+  // EMA50
+  if(chkEMA50.checked){
+    const vals = calcEMA(marketData,50);
+    series.EMA50.setData(mapValuesToSeries(vals));
+    series.EMA50.applyOptions({ visible: true });
+  } else {
+    series.EMA50.setData([]); series.EMA50.applyOptions({ visible: false });
+  }
+  // EMA200
+  if(chkEMA200.checked){
+    const vals = calcEMA(marketData,200);
+    series.EMA200.setData(mapValuesToSeries(vals)); series.EMA200.applyOptions({ visible: true });
+  } else { series.EMA200.setData([]); series.EMA200.applyOptions({ visible: false }); }
+
+  // SMA50
+  if(chkSMA50.checked){
+    const vals = calcSMA(marketData,50);
+    series.SMA50.setData(mapValuesToSeries(vals)); series.SMA50.applyOptions({ visible: true });
+  } else { series.SMA50.setData([]); series.SMA50.applyOptions({ visible: false }); }
+
+  // Bollinger
+  if(chkBB.checked){
+    const bb = calcBollinger(marketData,20);
+    series.BB_up.setData(mapValuesToSeries(bb.up)); series.BB_up.applyOptions({ visible: true });
+    series.BB_mid.setData(mapValuesToSeries(bb.middle)); series.BB_mid.applyOptions({ visible: true });
+    series.BB_low.setData(mapValuesToSeries(bb.low)); series.BB_low.applyOptions({ visible: true });
+  } else {
+    series.BB_up.setData([]); series.BB_mid.setData([]); series.BB_low.setData([]);
+    series.BB_up.applyOptions({ visible: false }); series.BB_mid.applyOptions({ visible: false }); series.BB_low.applyOptions({ visible: false });
+  }
+
+  // VWAP
+  if(chkVWAP.checked){
+    const v = calcVWAP(marketData);
+    series.VWAP.setData(mapValuesToSeries(v)); series.VWAP.applyOptions({ visible: true });
+  } else { series.VWAP.setData([]); series.VWAP.applyOptions({ visible: false }); }
+
+  // RSI & MACD: quick small overlay plots — we'll just console.log arrays (you can enhance to real panes)
+  if(chkRSI.checked){
+    const rsi = calcRSI(marketData,14);
+    // Quick approach: plot RSI scaled onto price scale center (not perfect). For production use separate pane.
+    // We'll create a temporary line series called RSI_overlay
+    if(!series.RSI_overlay) series.RSI_overlay = chart.addLineSeries({ color: '#00ffff', lineWidth: 1, priceLineVisible:false });
+    // scale RSI into price between min and max
+    const minP = Math.min(...marketData.map(d=>d.low));
+    const maxP = Math.max(...marketData.map(d=>d.high));
+    const mapped = rsi.map((v,i)=>({ time: marketData[i].time, value: (isNaN(v)||v===null)?NaN : minP + (v/100)*(maxP-minP) }));
+    series.RSI_overlay.setData(mapped); series.RSI_overlay.applyOptions({ visible: true });
+  } else { if(series.RSI_overlay) { series.RSI_overlay.setData([]); series.RSI_overlay.applyOptions({ visible: false }); } }
+
+  if(chkMACD.checked){
+    const m = calcMACD(marketData);
+    if(!series.MACD_line) series.MACD_line = chart.addLineSeries({ color: '#ff9900', lineWidth:1, priceLineVisible:false });
+    if(!series.MACD_sig) series.MACD_sig = chart.addLineSeries({ color: '#00ff00', lineWidth:1, priceLineVisible:false });
+    // scale macd similarly
+    const minP = Math.min(...marketData.map(d=>d.low));
+    const maxP = Math.max(...marketData.map(d=>d.high));
+    const macdMapped = m.macd.map((v,i)=>({ time: marketData[i].time, value: minP + ((v - Math.min(...m.macd))/(Math.max(...m.macd)-Math.min(...m.macd) || 1))*(maxP-minP) }));
+    const sigMapped = m.signal.map((v,i)=>({ time: marketData[i].time, value: minP + ((v - Math.min(...m.signal))/(Math.max(...m.signal)-Math.min(...m.signal) || 1))*(maxP-minP) }));
+    series.MACD_line.setData(macdMapped); series.MACD_sig.setData(sigMapped);
+    series.MACD_line.applyOptions({ visible: true }); series.MACD_sig.applyOptions({ visible: true });
+  } else { if(series.MACD_line) { series.MACD_line.setData([]); series.MACD_line.applyOptions({ visible:false }); } if(series.MACD_sig) { series.MACD_sig.setData([]); series.MACD_sig.applyOptions({ visible:false }); } }
+}
+
+/* ------------------------------
+  Events: reload on change & toggles
+-------------------------------*/
+assetSelect.addEventListener('change', reloadMarket);
+tfSelect.addEventListener('change', reloadMarket);
+
+[chkEMA21, chkEMA50, chkEMA200, chkSMA50, chkBB, chkRSI, chkMACD, chkVWAP].forEach(chk=>{
+  chk.addEventListener('change', applyIndicators);
+});
+
+/* Initial load */
+reloadMarket();
+
+/* ------------------------------
+  Drawing system (two layers):
+   - drawCanvas: freehand pencil (pointer events enabled when active)
+   - shapesCanvas: lines & trendlines (click-click)
+-------------------------------*/
+const drawCanvas = document.getElementById('drawCanvas');
+const shapesCanvas = document.getElementById('shapesCanvas');
+const dctx = drawCanvas.getContext('2d');
+const sctx = shapesCanvas.getContext('2d');
+
+function fitCanvasSize(){
+  const rect = chartDiv.getBoundingClientRect();
+  [drawCanvas, shapesCanvas].forEach(c => {
+    c.width = Math.floor(rect.width);
+    c.height = Math.floor(rect.height);
+    c.style.left = rect.left + 'px';
+    c.style.top = rect.top + 'px';
+  });
+}
+fitCanvasSize();
+window.addEventListener('resize', fitCanvasSize);
+
+let currentTool = 'pointer'; // pointer, brush, line, trend
+function setActiveTool(tool){
+  currentTool = tool;
+  // UI highlight
+  [btnPointer, btnBrush, btnLine, btnTrend].forEach(b=>b.classList.remove('active'));
+  if(tool==='pointer') btnPointer.classList.add('active');
+  if(tool==='brush') btnBrush.classList.add('active');
+  if(tool==='line') btnLine.classList.add('active');
+  if(tool==='trend') btnTrend.classList.add('active');
+
+  // pointer-events for draw canvas only when brush or line/trend in drawing mode
+  if(tool === 'brush') {
+    drawCanvas.style.pointerEvents = 'auto';
+    shapesCanvas.style.pointerEvents = 'none';
+  } else if(tool === 'line' || tool === 'trend') {
+    shapesCanvas.style.pointerEvents = 'auto';
+    drawCanvas.style.pointerEvents = 'none';
+  } else {
+    drawCanvas.style.pointerEvents = 'none';
+    shapesCanvas.style.pointerEvents = 'none';
+  }
+}
+btnPointer.onclick = ()=> setActiveTool('pointer');
+btnBrush.onclick = ()=> setActiveTool('brush');
+btnLine.onclick = ()=> setActiveTool('line');
+btnTrend.onclick = ()=> setActiveTool('trend');
+btnClear.onclick = ()=> { dctx.clearRect(0,0,drawCanvas.width,drawCanvas.height); sctx.clearRect(0,0,shapesCanvas.width,shapesCanvas.height); shapes = []; }
+
+// Export PNG
+btnExport.onclick = ()=>{
+  // combine chart (canvas) + shapes + draw into one image
+  // lightweight-charts renders as HTML canvas? It uses canvas; we can draw the other canvases on top
+  // Create an offscreen canvas
+  const w = drawCanvas.width, h = drawCanvas.height;
+  const out = document.createElement('canvas'); out.width = w; out.height = h;
+  const outCtx = out.getContext('2d');
+
+  // Get chart as data URL
+  const chartCanvas = chartDiv.querySelector('canvas'); // lightweight-charts uses a canvas inside chartDiv
+  if(chartCanvas){
+    outCtx.drawImage(chartCanvas, 0, 0, w, h);
+  }
+  // draw shapes and freehand
+  outCtx.drawImage(shapesCanvas, 0, 0, w, h);
+  outCtx.drawImage(drawCanvas, 0, 0, w, h);
+
+  const link = document.createElement('a');
+  link.href = out.toDataURL('image/png');
+  link.download = `${assetSelect.value}_${tfSelect.value}.png`;
+  link.click();
+};
+
+/* ---- Freehand brush ---- */
+let drawing = false;
+drawCanvas.addEventListener('pointerdown', (ev)=>{
+  if(currentTool !== 'brush') return;
+  drawing = true;
+  dctx.beginPath();
+  const r = drawCanvas.getBoundingClientRect();
+  dctx.moveTo(ev.clientX - r.left, ev.clientY - r.top);
+  dctx.strokeStyle = '#fff';
+  dctx.lineWidth = 2;
+});
+drawCanvas.addEventListener('pointermove', (ev)=>{
+  if(!drawing) return;
+  const r = drawCanvas.getBoundingClientRect();
+  dctx.lineTo(ev.clientX - r.left, ev.clientY - r.top);
+  dctx.stroke();
+});
+drawCanvas.addEventListener('pointerup', ()=>{ drawing = false; });
+drawCanvas.addEventListener('pointerleave', ()=>{ drawing = false; });
+
+/* ---- Lines and trendlines (click-click) ---- */
+let shapes = []; // store {type:'line'|'trend', x1,y1,x2,y2, color, width}
+let shapePending = null;
+
+shapesCanvas.addEventListener('pointerdown', (ev)=>{
+  if(!(currentTool === 'line' || currentTool === 'trend')) return;
+  const r = shapesCanvas.getBoundingClientRect();
+  const x = ev.clientX - r.left; const y = ev.clientY - r.top;
+  if(!shapePending){
+    shapePending = { x1:x, y1:y, x2:x, y2:y, color: '#ff0', width: 2, type: currentTool };
+    drawShapes(); // show preview
+  } else {
+    // finalize
+    shapePending.x2 = x; shapePending.y2 = y;
+    shapes.push(shapePending);
+    shapePending = null;
+    drawShapes();
+  }
+});
+
+shapesCanvas.addEventListener('pointermove', (ev)=>{
+  if(!shapePending) return;
+  const r = shapesCanvas.getBoundingClientRect();
+  shapePending.x2 = ev.clientX - r.left; shapePending.y2 = ev.clientY - r.top;
+  drawShapes();
+});
+
+function drawShapes(){
+  sctx.clearRect(0,0,shapesCanvas.width, shapesCanvas.height);
+  // draw finalized
+  for(const sh of shapes){
+    sctx.beginPath();
+    sctx.moveTo(sh.x1, sh.y1); sctx.lineTo(sh.x2, sh.y2);
+    sctx.strokeStyle = sh.color; sctx.lineWidth = sh.width; sctx.stroke();
+    // if trendline: extend both ways slightly (visual)
+    if(sh.type === 'trend'){
+      // extend line
+      const ex = sh.x2 - sh.x1; const ey = sh.y2 - sh.y1;
+      sctx.beginPath();
+      sctx.moveTo(sh.x1 - ex*2, sh.y1 - ey*2);
+      sctx.lineTo(sh.x2 + ex*2, sh.y2 + ey*2);
+      sctx.stroke();
+    }
+  }
+  // draw pending
+  if(shapePending){
+    sctx.beginPath(); sctx.moveTo(shapePending.x1, shapePending.y1); sctx.lineTo(shapePending.x2, shapePending.y2);
+    sctx.strokeStyle = '#ff0'; sctx.lineWidth = 2; sctx.stroke();
+  }
+}
+
+/* make sure tool pointer-events initial state */
+setActiveTool('pointer');
+
+/* ------------------------------
+  Final notes: The implementation above:
+   - Uses CoinGecko for BTC/ETH OHLC (days limited)
+   - Other assets are synthetic demo (replace getMarketData to call real API)
+   - RSI/MACD show as overlays scaled to price (quick method); for separate panes you'd create additional charts/panes
+   - Drawing tools are canvas-based, persistent in arrays
+-------------------------------*/
+
+</script>
+
+</body>
+</html>
